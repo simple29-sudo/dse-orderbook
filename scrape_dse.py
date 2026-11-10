@@ -179,21 +179,39 @@ def wait_for_symbols(page, timeout=25):
     return []
 
 
+def click_symbol(page, sym):
+    loc = page.get_by_text(sym, exact=True)
+    for i in reversed(range(loc.count())):
+        el = loc.nth(i)
+        if el.is_visible():
+            el.scroll_into_view_if_needed()
+            el.click(timeout=5000)
+            return True
+    return False
+
+
+def wait_for_ladder(page, sym, all_syms, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        out = parse_ladder(body_text(page), sym, all_syms)
+        if out[0]:
+            return out
+        time.sleep(0.5)
+    return [], None, None
+
+
 def ensure_expanded(page, sym, all_syms):
-    """Expand sym's row if its ladder isn't already showing."""
-    for attempt in range(3):
-        rows, bp, sp = parse_ladder(body_text(page), sym, all_syms)
-        if rows:
-            return rows, bp, sp
-        if attempt == 0 or attempt == 2:
-            loc = page.get_by_text(sym, exact=True)
-            for i in reversed(range(loc.count())):
-                el = loc.nth(i)
-                if el.is_visible():
-                    el.scroll_into_view_if_needed()
-                    el.click(timeout=5000)
-                    break
-        time.sleep(1.5)
+    """Expand sym's row if its ladder isn't already showing.
+    Click, then wait for the ladder to appear (it can render slowly);
+    retry the click once if nothing showed up."""
+    out = parse_ladder(body_text(page), sym, all_syms)
+    if out[0]:
+        return out
+    for _ in range(2):
+        click_symbol(page, sym)
+        out = wait_for_ladder(page, sym, all_syms, 6)
+        if out[0]:
+            return out
     return [], None, None
 
 
@@ -228,11 +246,15 @@ def run(page):
     for sym in syms:
         company, price, change = parse_row(first, sym)
         rows, bp, sp = ensure_expanded(page, sym, syms)
-        if not rows:
-            log_missing(body_text(page), sym)
         results.append(dict(symbol=sym, company=company, price=price,
                             change=change, rows=rows, bp=bp, sp=sp))
         time.sleep(random.uniform(0.8, 1.6))
+    # second chance for any stock whose ladder didn't load the first time
+    for r in results:
+        if not r["rows"]:
+            r["rows"], r["bp"], r["sp"] = ensure_expanded(page, r["symbol"], syms)
+            if not r["rows"]:
+                log_missing(body_text(page), r["symbol"])
     if sum(1 for r in results if r["price"] is not None) < 5:
         raise RuntimeError("fewer than 5 stock prices parsed")
     return status, updated, results
@@ -262,15 +284,23 @@ def save(status, updated, results):
     utc = now.strftime("%Y-%m-%d %H:%M:%S")
     eat = now.astimezone(EAT).strftime("%Y-%m-%d %H:%M:%S")
     summ, lad = [], []
+
+    def z(v):  # empty -> 0, so charts and sums work
+        return 0 if v is None else v
+
     for r in results:
         rows = r["rows"]
-        bid = rows[0][1] if rows else None
-        ask = rows[0][2] if rows else None
-        spread = ask - bid if (bid is not None and ask is not None) else None
+        bid = z(rows[0][1]) if rows else 0
+        ask = z(rows[0][2]) if rows else 0
+        spread = ask - bid if (bid and ask) else 0
         summ.append([utc, eat, updated, status, r["symbol"], r["company"],
-                     r["price"], r["change"], bid, ask, spread, r["bp"], r["sp"]])
-        for i, (bq, bpx, spx, sq) in enumerate(rows, 1):
-            lad.append([utc, r["symbol"], i, bq, bpx, spx, sq])
+                     r["price"], z(r["change"]), bid, ask, spread,
+                     z(r["bp"]), z(r["sp"])])
+        if rows:
+            for i, row in enumerate(rows, 1):
+                lad.append([utc, r["symbol"], i] + [z(v) for v in row])
+        else:  # no orders at all: still log the stock, as zeros
+            lad.append([utc, r["symbol"], 1, 0, 0, 0, 0])
     append_csv(OUT / "dse_summary.csv",
                ["scraped_utc", "scraped_eat", "site_updated", "market",
                 "symbol", "company", "price", "change_pct", "best_bid",
