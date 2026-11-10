@@ -124,6 +124,7 @@ def parse_ladder(text, sym, all_syms):
             else:
                 break
         rows = [vals[i:i + 4] for i in range(0, len(vals) - len(vals) % 4, 4)]
+        rows = [r for r in rows if any(v is not None for v in r)]
         b = re.search(r"Buy\s+(\d+)\s*%", chunk)
         s = re.search(r"Sell\s+(\d+)\s*%", chunk)
         return rows, (int(b.group(1)) if b else None), (int(s.group(1)) if s else None)
@@ -196,6 +197,15 @@ def ensure_expanded(page, sym, all_syms):
     return [], None, None
 
 
+def log_missing(text, sym):
+    t = norm(text)
+    for m in _symbol_pat(sym).finditer(t):
+        snippet = " | ".join(l.strip() for l in t[m.end():m.end() + 500].splitlines() if l.strip())
+        print(f"DEBUG no ladder for {sym}: {snippet[:350]}")
+        return
+    print(f"DEBUG no ladder for {sym}: symbol not found in page text")
+
+
 def run(page):
     page.goto(URL, wait_until="domcontentloaded", timeout=60000)
     try:
@@ -210,10 +220,16 @@ def run(page):
         syms = KNOWN
     first = body_text(page)
     status, updated = page_meta(first)
+    if not status:
+        hint = [l.strip() for l in first.splitlines()
+                if re.search(r"(?i)market|closed|delayed|live", l)][:8]
+        print("DEBUG market status not found; related lines:", hint)
     results = []
     for sym in syms:
         company, price, change = parse_row(first, sym)
         rows, bp, sp = ensure_expanded(page, sym, syms)
+        if not rows:
+            log_missing(body_text(page), sym)
         results.append(dict(symbol=sym, company=company, price=price,
                             change=change, rows=rows, bp=bp, sp=sp))
         time.sleep(random.uniform(0.8, 1.6))
