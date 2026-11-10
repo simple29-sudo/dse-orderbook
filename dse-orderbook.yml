@@ -1,0 +1,40 @@
+name: DSE order book
+
+on:
+  schedule:
+    - cron: '*/30 5-13 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dse-orderbook
+  cancel-in-progress: false
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install Playwright and Chromium
+        run: pip install -r requirements.txt && playwright install --with-deps chromium
+      - name: Scrape order book
+        env:
+          FORCE: "${{ github.event_name == 'workflow_dispatch' && '1' || '' }}"
+        run: python scrape_dse.py
+      - name: Save data to the repo
+        if: success()
+        run: git config user.name dse-bot && git config user.email dse-bot@users.noreply.github.com && git add data && (git diff --cached --quiet || (git commit -m "DSE data" && git pull --rebase && git push))
+      - name: Keep debug files if it failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug
+          path: debug/
+          if-no-files-found: ignore
