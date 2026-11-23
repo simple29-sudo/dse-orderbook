@@ -152,20 +152,26 @@ def body_text(page):
     return page.inner_text("body")
 
 
-def open_panel(page):
+def open_panel(page, timeout=30):
+    """Look for the Order Book button, retrying until it renders."""
     import re as _re
-    tries = [
-        lambda: page.get_by_role("button", name=_re.compile(r"order\s*book", _re.I)),
-        lambda: page.get_by_text(_re.compile(r"^\s*order\s*book\s*$", _re.I)),
-        lambda: page.locator("[aria-label*='order' i], [title*='order' i]"),
-    ]
-    for make in tries:
-        loc = make()
-        for i in range(loc.count()):
-            el = loc.nth(i)
-            if el.is_visible():
-                el.click(timeout=5000)
-                return True
+    end = time.time() + timeout
+    while time.time() < end:
+        tries = [
+            lambda: page.get_by_role("button", name=_re.compile(r"order\s*book", _re.I)),
+            lambda: page.get_by_text(_re.compile(r"^\s*order\s*book\s*$", _re.I)),
+            lambda: page.locator("[aria-label*='order' i], [title*='order' i]"),
+        ]
+        for make in tries:
+            loc = make()
+            for i in range(loc.count()):
+                el = loc.nth(i)
+                if el.is_visible():
+                    el.click(timeout=5000)
+                    return True
+        time.sleep(1)
+    print("TITLE:", page.title())
+    print("BODY START:", body_text(page)[:500].replace("\n", " | "))
     return False
 
 
@@ -225,12 +231,21 @@ def log_missing(text, sym):
 
 
 def run(page):
-    page.goto(URL, wait_until="domcontentloaded", timeout=60000)
-    try:
-        page.wait_for_load_state("networkidle", timeout=20000)
-    except Exception:  # noqa: BLE001
-        pass
-    if not open_panel(page):
+    opened = False
+    for attempt in (1, 2):  # second attempt = fresh page load
+        if attempt == 1:
+            page.goto(URL, wait_until="domcontentloaded", timeout=60000)
+        else:
+            print("Order Book button not found - reloading and retrying")
+            page.reload(wait_until="domcontentloaded", timeout=60000)
+        try:
+            page.wait_for_load_state("networkidle", timeout=20000)
+        except Exception:  # noqa: BLE001
+            pass
+        if open_panel(page):
+            opened = True
+            break
+    if not opened:
         raise RuntimeError("Order Book button not found")
     syms = wait_for_symbols(page)
     if not syms:
