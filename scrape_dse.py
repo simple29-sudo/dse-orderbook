@@ -26,6 +26,9 @@ URL = os.getenv("DSE_URL", "https://investor.dse.co.tz")
 OUT = Path(os.getenv("OUT_DIR", "data"))
 DEBUG = Path(os.getenv("DEBUG_DIR", "debug"))
 EAT = timezone(timedelta(hours=3))
+# Overall time budget (seconds) for expanding rows; after this we stop retrying
+# and save whatever was collected so a slow site can't hang the whole job.
+DEADLINE = time.time() + int(os.getenv("SCRAPE_BUDGET", "300"))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 
@@ -260,12 +263,19 @@ def run(page):
     results = []
     for sym in syms:
         company, price, change = parse_row(first, sym)
-        rows, bp, sp = ensure_expanded(page, sym, syms)
+        if time.time() < DEADLINE:
+            rows, bp, sp = ensure_expanded(page, sym, syms)
+        else:
+            rows, bp, sp = [], None, None
+        print(f"{sym}: price={price} rows={len(rows)}", flush=True)
         results.append(dict(symbol=sym, company=company, price=price,
                             change=change, rows=rows, bp=bp, sp=sp))
         time.sleep(random.uniform(0.8, 1.6))
     # second chance for any stock whose ladder didn't load the first time
     for r in results:
+        if time.time() > DEADLINE:
+            print("Budget used up, skipping retries", flush=True)
+            break
         if not r["rows"]:
             r["rows"], r["bp"], r["sp"] = ensure_expanded(page, r["symbol"], syms)
             if not r["rows"]:
